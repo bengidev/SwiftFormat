@@ -619,7 +619,11 @@ func processArguments(_ args: [String], environment: [String: String] = [:], in 
             guard let source = try? String(contentsOf: fileListURL) else {
                 throw FormatError.options("Failed to read file list at \(fileListPath)")
             }
-            inputURLs += try parseFileList(source, in: fileListURL.deletingLastPathComponent().path)
+            inputURLs += try parseFileList(
+                source,
+                in: fileListURL.deletingLastPathComponent().path,
+                fallbackDirectory: directory
+            )
         }
         var useStdin = false
         while let inputPath = args[String(inputURLs.count + 1)] {
@@ -1041,11 +1045,33 @@ func write(_ output: String, to file: URL) throws {
     }
 }
 
-func parseFileList(_ source: String, in directory: String) throws -> [URL] {
-    try source
+func parseFileList(
+    _ source: String,
+    in directory: String,
+    fallbackDirectory: String? = nil
+) throws -> [URL] {
+    let standardizedDirectory = URL(fileURLWithPath: directory).standardizedFileURL.path
+    let fallbackDirectory = fallbackDirectory.flatMap {
+        URL(fileURLWithPath: $0).standardizedFileURL.path == standardizedDirectory ? nil : $0
+    }
+    return try source
         .components(separatedBy: .newlines)
         .map { $0.components(separatedBy: "#")[0].trimmingCharacters(in: .whitespaces) }
-        .flatMap { try parsePaths($0, in: directory) }
+        .filter { !$0.isEmpty }
+        .flatMap { line -> [URL] in
+            do {
+                return try parsePaths(line, in: directory)
+            } catch let primaryError {
+                guard let fallbackDirectory else {
+                    throw primaryError
+                }
+                do {
+                    return try parsePaths(line, in: fallbackDirectory)
+                } catch {
+                    throw primaryError
+                }
+            }
+        }
 }
 
 func parseScriptInput(from environment: [String: String]) throws -> [URL] {

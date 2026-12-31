@@ -2916,6 +2916,106 @@ final class CommandLineTests: XCTestCase {
         ])
     }
 
+    private func resolvedURL(_ url: URL) -> URL {
+        guard let resolved = realpath(url.path, nil) else {
+            return url.standardizedFileURL
+        }
+        defer { free(resolved) }
+        return URL(fileURLWithPath: String(cString: resolved))
+    }
+
+    func testFileListCLIWithWorkingDirectoryRelativePaths() throws {
+        CLI.print = { _, _ in }
+        let projectFiles = [
+            "Sources/Foo.swift": "let x:Int=1\n",
+            "Sources/Bar.swift": "let y:Int=2\n",
+        ]
+        try withTmpDirectory(projectFiles) { projectDir in
+            let projectDir = resolvedURL(projectDir)
+            let listFiles = [
+                "changed.txt": """
+                Sources/Foo.swift
+                Sources/Bar.swift
+                """,
+                "glob.txt": "Sources/*.swift\n",
+            ]
+            try withTmpDirectory(listFiles) { listDir in
+                let listDir = resolvedURL(listDir)
+                let changedList = listDir.appendingPathComponent("changed.txt")
+                let globList = listDir.appendingPathComponent("glob.txt")
+
+                XCTAssertEqual(
+                    CLI.run(in: projectDir.path, with: "--filelist \(changedList.path) --dryrun --lint"),
+                    .lintFailure
+                )
+                XCTAssertEqual(
+                    CLI.run(in: projectDir.path, with: "--filelist \(globList.path) --dryrun --lint"),
+                    .lintFailure
+                )
+                XCTAssertEqual(
+                    CLI.run(in: projectDir.path, with: "--filelist \(changedList.path)"),
+                    .ok
+                )
+                let fooURL = projectDir.appendingPathComponent("Sources/Foo.swift")
+                let barURL = projectDir.appendingPathComponent("Sources/Bar.swift")
+                XCTAssertEqual(try String(contentsOf: fooURL), "let x: Int = 1\n")
+                XCTAssertEqual(try String(contentsOf: barURL), "let y: Int = 2\n")
+            }
+        }
+    }
+
+    func testParseFileListFallsBackToWorkingDirectory() throws {
+        let projectFiles = [
+            "Sources/Foo.swift": "",
+            "Sources/Bar.swift": "",
+            "Shared.swift": "",
+        ]
+        let listFiles = [
+            "Local.swift": "",
+            "Shared.swift": "",
+        ]
+        try withTmpDirectory(projectFiles) { projectDir in
+            let projectDir = resolvedURL(projectDir)
+            try withTmpDirectory(listFiles) { listDir in
+                let listDir = resolvedURL(listDir)
+                let source = """
+                Local.swift
+                Shared.swift
+                Sources/Foo.swift
+                Sources/*.swift
+                """
+                let result = try parseFileList(
+                    source,
+                    in: listDir.path,
+                    fallbackDirectory: projectDir.path
+                )
+                XCTAssertEqual(Set(result), Set([
+                    listDir.appendingPathComponent("Local.swift"),
+                    listDir.appendingPathComponent("Shared.swift"),
+                    projectDir.appendingPathComponent("Sources/Foo.swift"),
+                    projectDir.appendingPathComponent("Sources/Bar.swift"),
+                ]))
+            }
+        }
+    }
+
+    func testParseFileListThrowsWhenMissingFromBothDirectories() throws {
+        try withTmpDirectory([:]) { projectDir in
+            try withTmpDirectory([:]) { listDir in
+                XCTAssertThrowsError(try parseFileList(
+                    "Missing.swift",
+                    in: listDir.path,
+                    fallbackDirectory: projectDir.path
+                )) { error in
+                    guard case FormatError.options = error else {
+                        XCTFail("Expected FormatError.options, got \(error)")
+                        return
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: script input files
 
     func testParseScriptInput() throws {
